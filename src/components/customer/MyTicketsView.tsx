@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { IssuedTicket, Event, User } from '../../types';
+import { storageService } from '../../services/storageService';
 import { ETicketModal } from './ETicketModal';
 import { CopyButton } from '../common/CopyButton';
-import { Ticket, QrCode, Calendar, MapPin, CheckCircle2, Clock, Eye, AlertCircle, Download } from 'lucide-react';
+import { Ticket, QrCode, Calendar, MapPin, CheckCircle2, Clock, Eye, Download, Trash2, AlertTriangle, X } from 'lucide-react';
 import { downloadTicketAsPNG } from '../../utils/ticketDownloader';
 
 interface MyTicketsViewProps {
@@ -19,6 +20,22 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
   onOpenGateScannerWithTicket,
 }) => {
   const [selectedTicket, setSelectedTicket] = useState<IssuedTicket | null>(null);
+  const [confirmDeleteTicket, setConfirmDeleteTicket] = useState<IssuedTicket | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
+
+  const handleConfirmDeleteTicket = async () => {
+    if (!confirmDeleteTicket) return;
+    setIsDeleting(true);
+    try {
+      const res = await storageService.deleteIssuedTicket(confirmDeleteTicket.id);
+      setFeedbackMessage(res.message);
+      setConfirmDeleteTicket(null);
+      setTimeout(() => setFeedbackMessage(null), 4000);
+    } finally {
+      setIsDeleting(false);
+    }
+  };
 
   // Filter tickets for current user or show all if admin/staff
   const userTickets = tickets.filter(
@@ -30,6 +47,22 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
 
   return (
     <div className="space-y-8 pb-16">
+      {feedbackMessage && (
+        <div className="p-3.5 bg-gradient-to-r from-pink-950/90 to-emerald-950/90 border border-emerald-400/50 rounded-2xl text-emerald-200 text-xs flex items-center justify-between gap-3 shadow-lg">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{feedbackMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedbackMessage(null)}
+            className="text-stone-300 hover:text-white p-1 cursor-pointer"
+            aria-label="Tutup notifikasi"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       {/* Title */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -194,12 +227,26 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
 
                   {currentUser.role !== 'customer' && (
                     <button
+                      type="button"
                       onClick={() => onOpenGateScannerWithTicket(ticket)}
-                      title="Uji pindai tiket ini langsung di Gate Scanner"
+                      title="Catat kehadiran tiket ini di Daftar Hadir"
                       className="py-2 px-3 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-400/40 text-xs font-semibold rounded-xl transition-colors flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
                     >
                       <QrCode className="w-4 h-4 text-emerald-400" />
-                      <span>Scan Gate</span>
+                      <span>Catat Hadir</span>
+                    </button>
+                  )}
+
+                  {currentUser.role === 'super_admin' && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteTicket(ticket)}
+                      title="Hapus peserta ini saja (peserta lain dalam paket tetap aktif)"
+                      aria-label={`Hapus tiket ${ticket.attendeeName}`}
+                      className="py-2 px-3 bg-rose-950/70 hover:bg-rose-900 text-rose-300 border border-rose-800/60 text-xs font-semibold rounded-xl transition-colors flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4 text-rose-400" />
+                      <span>Hapus</span>
                     </button>
                   )}
                 </div>
@@ -217,6 +264,59 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
           onClose={() => setSelectedTicket(null)}
         />
       )}
+
+      {/* Confirmation Modal: Delete Individual E-Ticket */}
+      {confirmDeleteTicket && (() => {
+        const siblingTickets = tickets.filter(
+          (t) => t.id !== confirmDeleteTicket.id && confirmDeleteTicket.bookingId && t.bookingId === confirmDeleteTicket.bookingId
+        );
+        return (
+          <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+            <div className="w-full max-w-md bg-[#1c0f1c] border-2 border-rose-500/40 rounded-3xl p-6 shadow-2xl space-y-4 text-left">
+              <div className="w-12 h-12 rounded-2xl bg-rose-950/80 border border-rose-700/80 flex items-center justify-center text-rose-400">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+
+              <div className="space-y-2">
+                <h3 className="text-lg font-bold text-white">Hapus 1 E-Ticket Peserta Ini?</h3>
+                <p className="text-xs text-stone-300 leading-relaxed">
+                  Hapus E-Ticket <strong className="text-pink-300 font-mono">{confirmDeleteTicket.ticketNumber}</strong> milik <strong className="text-white">{confirmDeleteTicket.attendeeName}</strong>? Akses tiket dan barcode QR ini tidak akan berlaku lagi di gate.
+                </p>
+                {siblingTickets.length > 0 && (
+                  <div className="p-3 bg-emerald-950/60 border border-emerald-500/40 rounded-xl text-[11px] text-emerald-200 leading-relaxed">
+                    <strong className="text-emerald-300 block mb-0.5">
+                      Peserta lain dalam paket tetap aktif ({siblingTickets.length} orang):
+                    </strong>
+                    <span>
+                      Tiket milik <strong className="text-white">{siblingTickets.map((s) => s.attendeeName).join(', ')}</strong> tidak akan ikut terhapus.
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteTicket(null)}
+                  disabled={isDeleting}
+                  className="px-4 py-2.5 bg-[#251323] hover:bg-[#341a32] text-stone-300 hover:text-white border border-pink-500/30 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDeleteTicket}
+                  disabled={isDeleting}
+                  className="px-4 py-2.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold rounded-xl transition-all shadow-md shadow-rose-950/30 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{isDeleting ? 'Menghapus...' : 'Ya, Hapus Peserta Ini'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

@@ -402,7 +402,7 @@ export const AdminUnifiedDashboard: React.FC<AdminUnifiedDashboardProps> = ({
             }`}
           >
             <QrCode className="w-4 h-4 shrink-0" />
-            <span className="truncate">Gate Scanner</span>
+            <span className="truncate">Daftar Hadir ({totalCheckedIn}/{totalSold})</span>
           </button>
 
           <button

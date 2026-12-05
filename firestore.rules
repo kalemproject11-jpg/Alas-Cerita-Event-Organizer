@@ -277,6 +277,13 @@ service cloud.firestore {
             incoming().gateName is string && incoming().gateName.size() <= 120 &&
             incoming().checkInMethod in ['qr_scanner', 'manual_supervisor'] &&
             (!('notes' in incoming()) || (incoming().notes is string && incoming().notes.size() <= 300))
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['packageMemberIndex', 'packageTotalMembers', 'packageGroupName']) &&
+            incoming().packageMemberIndex is int && incoming().packageMemberIndex >= 1 && incoming().packageMemberIndex <= 20 &&
+            incoming().packageTotalMembers is int && incoming().packageTotalMembers >= 1 && incoming().packageTotalMembers <= 20 &&
+            incoming().packageMemberIndex <= incoming().packageTotalMembers &&
+            (!('packageGroupName' in incoming()) || (incoming().packageGroupName is string && incoming().packageGroupName.size() <= 120))
           )
         );
       allow delete: if isValidId(ticketId) && isAdmin();

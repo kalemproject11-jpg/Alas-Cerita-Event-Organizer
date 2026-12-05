@@ -1657,7 +1657,8 @@ class StorageService {
   }
 
   /**
-   * Delete an individual issued ticket from local & Firestore
+   * Delete an individual issued ticket from local & Firestore without deleting sibling tickets
+   * in the same bundle (e.g., if 1 partner in a Couple/Circle package cancels).
    */
   public async deleteIssuedTicket(ticketId: string): Promise<{ success: boolean; message: string }> {
     if (!this.assertAuthorizedRole(['super_admin'])) {
@@ -1665,32 +1666,88 @@ class StorageService {
     }
     const currentTickets = this.getIssuedTickets();
     const targetTicket = currentTickets.find((t) => t.id === ticketId);
-    const updatedTickets = currentTickets.filter((t) => t.id !== ticketId);
+    if (!targetTicket) {
+      return { success: false, message: 'Tiket peserta tidak ditemukan.' };
+    }
+
+    // Delete target ticket in Firestore first so server remains source of truth
+    try {
+      await deleteDoc(doc(db, 'issuedTickets', ticketId));
+    } catch (err) {
+      logFirestoreError(err, 'delete', `issuedTickets/${ticketId}`);
+      return {
+        success: false,
+        message: 'Gagal menghapus tiket dari server. Pastikan akun Google Admin aktif dan koneksi stabil.',
+      };
+    }
+
+    // Identify remaining sibling tickets in the same booking (e.g., Couple/Circle partner who is still attending)
+    const remainingSiblings = currentTickets
+      .filter((t) => t.id !== ticketId && targetTicket.bookingId && t.bookingId === targetTicket.bookingId)
+      .sort((a, b) => (a.packageMemberIndex || 1) - (b.packageMemberIndex || 1));
+
+    const siblingUpdates = new Map<
+      string,
+      { packageMemberIndex: number; packageTotalMembers: number; packageGroupName: string }
+    >();
+
+    if (remainingSiblings.length > 0) {
+      const nextTotal = remainingSiblings.length;
+      remainingSiblings.forEach((sib, idx) => {
+        const pkgLabel = sib.packageName || sib.ticketTypeName || 'Tiket';
+        siblingUpdates.set(sib.id, {
+          packageMemberIndex: idx + 1,
+          packageTotalMembers: nextTotal,
+          packageGroupName: `Paket ${pkgLabel} (${nextTotal} Orang)`,
+        });
+      });
+    }
+
+    const updatedTickets = currentTickets
+      .filter((t) => t.id !== ticketId)
+      .map((t) => {
+        const patch = siblingUpdates.get(t.id);
+        return patch ? { ...t, ...patch } : t;
+      });
+
     this.issuedTicketsCache = updatedTickets;
     safeSetLocalStorage(STORAGE_KEYS.ISSUED_TICKETS, updatedTickets);
 
-    // Also remove logs for this ticket
+    // Sync sibling bundle numbering updates to Firestore (best-effort)
+    if (siblingUpdates.size > 0) {
+      await Promise.all(
+        Array.from(siblingUpdates.entries()).map(([sibId, patch]) =>
+          updateDoc(doc(db, 'issuedTickets', sibId), patch).catch((err) =>
+            logFirestoreError(err, 'update', `issuedTickets/${sibId}`)
+          )
+        )
+      );
+    }
+
+    // Remove logs for the deleted ticket
     const currentLogs = this.getLogs();
     const updatedLogs = currentLogs.filter((l) => l.issuedTicketId !== ticketId);
     this.logsCache = updatedLogs;
     safeSetLocalStorage(STORAGE_KEYS.LOGS, updatedLogs);
 
-    try {
-      await deleteDoc(doc(db, 'issuedTickets', ticketId));
-    } catch (err) {
-      logFirestoreError(err, 'delete', `issuedTickets/${ticketId}`);
-    }
-
     this.reconcileTicketTypesWithActualData(true);
     this.notify();
+
+    if (remainingSiblings.length > 0) {
+      return {
+        success: true,
+        message: `E-Ticket ${targetTicket.ticketNumber} milik ${targetTicket.attendeeName} berhasil dihapus. ${remainingSiblings.length} peserta lain dalam paket ini tetap aktif.`,
+      };
+    }
+
     return {
       success: true,
-      message: `E-Ticket ${targetTicket?.ticketNumber || ticketId} milik ${targetTicket?.attendeeName || 'peserta'} berhasil dihapus.`,
+      message: `E-Ticket ${targetTicket.ticketNumber} milik ${targetTicket.attendeeName} berhasil dihapus.`,
     };
   }
 
   /**
-   * High-Speed Gate QR Validation with Pessimistic Locking & Anti-Double Scan
+   * High-Speed Gate QR / Barcode Validation with Anti-Double Scan & Firestore Persistence
    * Latency target: < 500ms
    */
   public validateGateQR(
@@ -1704,6 +1761,7 @@ class StorageService {
     checkedInAt?: string;
     checkedInBy?: string;
     latencyMs: number;
+    syncPromise?: Promise<boolean>;
   } {
     const startTime = performance.now();
     if (!this.assertAuthorizedRole(['super_admin', 'gate_staff', 'gate_supervisor'])) {
@@ -1713,10 +1771,28 @@ class StorageService {
         latencyMs: Math.round(performance.now() - startTime),
       };
     }
-    const cleanToken = qrToken.trim();
+
+    const cleanToken = qrToken.trim().replace(/[\r\n]+/g, '');
+    const normalizedToken = cleanToken.toLowerCase();
+    const embeddedUuidMatch = cleanToken.match(
+      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+    );
+    const embeddedTicketNoMatch = cleanToken.match(/TCK-[2-9A-HJ-NP-Z]{4,8}/i);
+    const extractedUuid = embeddedUuidMatch ? embeddedUuidMatch[0].toLowerCase() : null;
+    const extractedTicketNo = embeddedTicketNoMatch ? embeddedTicketNoMatch[0].toLowerCase() : null;
+
     const allTickets = this.getIssuedTickets();
 
-    const ticketIndex = allTickets.findIndex((t) => t.qrToken.toLowerCase() === cleanToken.toLowerCase());
+    const ticketIndex = allTickets.findIndex((t) => {
+      const tQr = t.qrToken.trim().toLowerCase();
+      const tNo = t.ticketNumber.trim().toLowerCase();
+      return (
+        tQr === normalizedToken ||
+        tNo === normalizedToken ||
+        (extractedUuid !== null && tQr === extractedUuid) ||
+        (extractedTicketNo !== null && tNo === extractedTicketNo)
+      );
+    });
 
     if (ticketIndex === -1) {
       const latencyMs = Math.round(performance.now() - startTime);
@@ -1725,13 +1801,13 @@ class StorageService {
         staffName: staff.name,
         method: 'qr_scanner',
         result: 'invalid_token',
-        message: 'QR Token tidak terdaftar atau palsu',
+        message: `Kode QR / Barcode tidak terdaftar (${sanitizeText(cleanToken, 48)})`,
         deviceInfo,
         gateName: staff.staffGate || 'Gate Utama',
       });
       return {
         result: 'invalid_token',
-        message: 'TIKET TIDAK TERDAFTAR: QR Code tidak ditemukan di database.',
+        message: 'TIKET TIDAK TERDAFTAR: QR Code / Barcode tidak ditemukan di database.',
         latencyMs,
       };
     }
@@ -1756,7 +1832,7 @@ class StorageService {
       return {
         result: 'duplicate_scan',
         ticket,
-        message: `PERINGATAN: TIKET SUDAH DIPAKAI! Sebelumnya telah check-in pada ${new Date(ticket.checkedInAt || '').toLocaleTimeString('id-ID')} WIB oleh ${ticket.checkedInBy || 'Petugas'}.`,
+        message: `PERINGATAN: TIKET SUDAH TERCATAT HADIR! Sebelumnya check-in pada ${new Date(ticket.checkedInAt || '').toLocaleTimeString('id-ID')} WIB oleh ${ticket.checkedInBy || 'Petugas'}.`,
         checkedInAt: ticket.checkedInAt,
         checkedInBy: ticket.checkedInBy,
         latencyMs,
@@ -1773,7 +1849,7 @@ class StorageService {
       };
     }
 
-    // Success check-in! Lock immediately
+    // Success check-in! Lock immediately & persist to Firestore
     const checkInTime = new Date().toISOString();
     const allTicketsCopy = [...allTickets];
     const updatedTicket: IssuedTicket = {
@@ -1789,14 +1865,19 @@ class StorageService {
     this.issuedTicketsCache = allTicketsCopy;
     safeSetLocalStorage(STORAGE_KEYS.ISSUED_TICKETS, allTicketsCopy);
 
-    // Sync check-in to Firestore
-    updateDoc(doc(db, 'issuedTickets', ticket.id), {
+    // Sync check-in directly to Cloud Firestore and expose confirmation promise
+    const syncPromise = updateDoc(doc(db, 'issuedTickets', ticket.id), {
       status: 'checked-in',
       checkedInAt: checkInTime,
       checkedInBy: staff.name,
       gateName: staff.staffGate || 'Gate Utama',
       checkInMethod: 'qr_scanner',
-    }).catch((err) => logFirestoreError(err, 'update', `issuedTickets/${ticket.id}`));
+    })
+      .then(() => true)
+      .catch((err) => {
+        logFirestoreError(err, 'update', `issuedTickets/${ticket.id}`);
+        return false;
+      });
 
     const latencyMs = Math.round(performance.now() - startTime);
 
@@ -1808,7 +1889,7 @@ class StorageService {
       staffName: staff.name,
       method: 'qr_scanner',
       result: 'success',
-      message: `Check-in sah berhasil untuk ${ticket.attendeeName} (${ticket.ticketTypeName})`,
+      message: `Daftar hadir tercatat untuk ${ticket.attendeeName} (${ticket.ticketTypeName})`,
       deviceInfo,
       gateName: staff.staffGate || 'Gate Utama',
     });
@@ -1817,11 +1898,12 @@ class StorageService {
 
     return {
       result: 'success',
-      ticket,
-      message: 'TIKET SAH & VALID: Silakan masuk.',
+      ticket: updatedTicket,
+      message: 'KEHADIRAN TERCATAT: Tiket sah, silakan masuk.',
       checkedInAt: checkInTime,
       checkedInBy: staff.name,
       latencyMs,
+      syncPromise,
     };
   }
 

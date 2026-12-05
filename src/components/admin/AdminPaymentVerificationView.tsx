@@ -503,9 +503,10 @@ export const AdminPaymentVerificationView: React.FC<AdminPaymentVerificationView
                                   )}
                                 </div>
 
-                                {/* Download & Preview Action */}
+                                {/* Download, Preview & Individual Delete Action */}
                                 <div className="flex items-center gap-1.5 shrink-0">
                                   <button
+                                    type="button"
                                     onClick={() => handleDownloadTicket(t)}
                                     disabled={downloadingTicketId === t.id}
                                     className="p-1.5 px-2 bg-pink-500 hover:bg-pink-400 disabled:opacity-50 text-white rounded-lg text-[10px] font-bold transition-all shadow-sm flex items-center gap-1 cursor-pointer"
@@ -516,12 +517,25 @@ export const AdminPaymentVerificationView: React.FC<AdminPaymentVerificationView
                                   </button>
 
                                   <button
+                                    type="button"
                                     onClick={() => setSelectedTicketForModal(t)}
                                     className="p-1.5 bg-[#251323] hover:bg-[#341a32] text-pink-200 rounded-lg text-[10px] transition-colors cursor-pointer border border-pink-500/30"
                                     title="Lihat E-Ticket"
                                   >
                                     <Eye className="w-3.5 h-3.5" />
                                   </button>
+
+                                  {(!currentUser || currentUser.role === 'super_admin') && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteTicket(t)}
+                                      className="p-1.5 bg-rose-950/70 hover:bg-rose-900 text-rose-300 rounded-lg text-[10px] transition-colors cursor-pointer border border-rose-800/60"
+                                      title="Hapus peserta ini saja (peserta lain dalam paket tetap aktif)"
+                                      aria-label={`Hapus tiket ${t.attendeeName}`}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+                                    </button>
+                                  )}
                                 </div>
                               </div>
                             ))}
@@ -972,42 +986,57 @@ export const AdminPaymentVerificationView: React.FC<AdminPaymentVerificationView
       )}
 
       {/* Confirmation Modal: Delete Single Ticket */}
-      {confirmDeleteTicket && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
-          <div className="w-full max-w-md bg-[#1c0f1c] border-2 border-rose-500/40 rounded-3xl p-6 shadow-2xl space-y-4 text-left">
-            <div className="w-12 h-12 rounded-2xl bg-rose-950/80 border border-rose-700/80 flex items-center justify-center text-rose-400">
-              <AlertTriangle className="w-6 h-6" />
-            </div>
+      {confirmDeleteTicket && (() => {
+        const siblingTickets = issuedTickets.filter(
+          (t) => t.id !== confirmDeleteTicket.id && confirmDeleteTicket.bookingId && t.bookingId === confirmDeleteTicket.bookingId
+        );
+        return (
+          <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+            <div className="w-full max-w-md bg-[#1c0f1c] border-2 border-rose-500/40 rounded-3xl p-6 shadow-2xl space-y-4 text-left">
+              <div className="w-12 h-12 rounded-2xl bg-rose-950/80 border border-rose-700/80 flex items-center justify-center text-rose-400">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
 
-            <div className="space-y-1.5">
-              <h3 className="text-lg font-bold text-white">Hapus E-Ticket Peserta?</h3>
-              <p className="text-xs text-stone-300 leading-relaxed">
-                Hapus E-Ticket <strong className="text-pink-300 font-mono">{confirmDeleteTicket.ticketNumber}</strong> milik <strong className="text-white">{confirmDeleteTicket.attendeeName}</strong>? Akses tiket dan barcode QR ini tidak akan berlaku lagi di gate.
-              </p>
-            </div>
+              <div className="space-y-2">
+                <h3 className="text-lg font-bold text-white">Hapus 1 E-Ticket Peserta Ini?</h3>
+                <p className="text-xs text-stone-300 leading-relaxed">
+                  Hapus E-Ticket <strong className="text-pink-300 font-mono">{confirmDeleteTicket.ticketNumber}</strong> milik <strong className="text-white">{confirmDeleteTicket.attendeeName}</strong>? Akses tiket dan barcode QR ini tidak akan berlaku lagi di gate.
+                </p>
+                {siblingTickets.length > 0 && (
+                  <div className="p-3 bg-emerald-950/60 border border-emerald-500/40 rounded-xl text-[11px] text-emerald-200 leading-relaxed">
+                    <strong className="text-emerald-300 block mb-0.5">
+                      Peserta lain dalam paket tetap aktif ({siblingTickets.length} orang):
+                    </strong>
+                    <span>
+                      Tiket milik <strong className="text-white">{siblingTickets.map((s) => s.attendeeName).join(', ')}</strong> dan data transaksi tidak akan ikut terhapus.
+                    </span>
+                  </div>
+                )}
+              </div>
 
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteTicket(null)}
-                disabled={isDeleting}
-                className="px-4 py-2.5 bg-[#251323] hover:bg-[#341a32] text-stone-300 hover:text-white border border-pink-500/30 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                onClick={executeDeleteTicket}
-                disabled={isDeleting}
-                className="px-4 py-2.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold rounded-xl transition-all shadow-md shadow-rose-950/30 flex items-center gap-1.5 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{isDeleting ? 'Menghapus...' : 'Ya, Hapus Tiket'}</span>
-              </button>
+              <div className="flex items-center justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteTicket(null)}
+                  disabled={isDeleting}
+                  className="px-4 py-2.5 bg-[#251323] hover:bg-[#341a32] text-stone-300 hover:text-white border border-pink-500/30 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={executeDeleteTicket}
+                  disabled={isDeleting}
+                  className="px-4 py-2.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold rounded-xl transition-all shadow-md shadow-rose-950/30 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{isDeleting ? 'Menghapus...' : 'Ya, Hapus Peserta Ini'}</span>
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };
