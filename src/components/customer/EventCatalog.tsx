@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { Event, TicketType } from '../../types';
 import { storageService } from '../../services/storageService';
-import { ArrowRight, ShieldCheck, Check, PhoneCall, ChevronDown, MessageCircle } from 'lucide-react';
+import { ArrowRight, ShieldCheck, Check, PhoneCall, ChevronDown, MessageCircle, Lock } from 'lucide-react';
 
 interface EventCatalogProps {
   events: Event[];
   ticketTypes: TicketType[];
+  isRegistrationClosed?: boolean;
   onSelectEvent: (event: Event, preferredTierId?: string) => void;
   onOpenConcurrencyDemo?: () => void;
 }
@@ -13,6 +14,7 @@ interface EventCatalogProps {
 export const EventCatalog: React.FC<EventCatalogProps> = ({
   events,
   ticketTypes,
+  isRegistrationClosed = true,
   onSelectEvent,
 }) => {
   const alasCeritaEvent = events.find((e) => e.id === 'evt_alas_cerita_2026') || events[0];
@@ -116,14 +118,26 @@ export const EventCatalog: React.FC<EventCatalogProps> = ({
 
               {/* Action Buttons */}
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => onSelectEvent(alasCeritaEvent)}
-                  className="px-6 py-3.5 bg-pink-500 hover:bg-pink-400 text-white text-xs sm:text-sm font-black rounded-xl transition-all shadow-lg shadow-pink-500/30 flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap min-h-[46px]"
-                >
-                  <span>Daftar Sekarang</span>
-                  <ArrowRight className="w-4 h-4 shrink-0" />
-                </button>
+                {isRegistrationClosed ? (
+                  <button
+                    type="button"
+                    disabled
+                    aria-disabled="true"
+                    className="px-6 py-3.5 bg-stone-800/90 text-stone-400 border border-stone-600/70 text-xs sm:text-sm font-black rounded-xl flex items-center justify-center gap-2 cursor-not-allowed whitespace-nowrap min-h-[46px]"
+                  >
+                    <Lock className="w-4 h-4 shrink-0 text-rose-400" />
+                    <span>Pendaftaran Ditutup</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onSelectEvent(alasCeritaEvent)}
+                    className="px-6 py-3.5 bg-pink-500 hover:bg-pink-400 text-white text-xs sm:text-sm font-black rounded-xl transition-all shadow-lg shadow-pink-500/30 flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap min-h-[46px]"
+                  >
+                    <span>Daftar Sekarang</span>
+                    <ArrowRight className="w-4 h-4 shrink-0" />
+                  </button>
+                )}
 
                 <a
                   href="#paket-tiket"
@@ -142,8 +156,22 @@ export const EventCatalog: React.FC<EventCatalogProps> = ({
                 src={alasCeritaEvent.posterUrl}
                 alt="Poster Alas Cerita — Picnic Gathering: Duduk Sejenak Leren Kepenak"
                 referrerPolicy="no-referrer"
-                className="w-full h-auto object-contain block"
+                className={`w-full h-auto object-contain block transition-all ${
+                  isRegistrationClosed ? 'brightness-75' : ''
+                }`}
               />
+              {isRegistrationClosed && (
+                <div className="absolute inset-0 flex items-center justify-center bg-black/40 p-4 pointer-events-none select-none">
+                  <div className="bg-rose-950/90 border-4 border-rose-400 px-7 py-3.5 sm:px-9 sm:py-4 rounded-2xl shadow-2xl shadow-black/80 -rotate-6 backdrop-blur-sm text-center">
+                    <span className="block text-4xl sm:text-5xl font-black tracking-[0.22em] text-white uppercase leading-none pl-[0.22em]">
+                      TUTUP
+                    </span>
+                    <span className="block mt-1.5 text-[10px] sm:text-xs font-mono font-bold tracking-[0.2em] text-rose-200 uppercase">
+                      Pendaftaran Ditutup
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -163,7 +191,9 @@ export const EventCatalog: React.FC<EventCatalogProps> = ({
             Paket Tiket Alas Cerita
           </h2>
           <p className="text-xs sm:text-sm text-stone-300">
-            Semua paket mendapat fasilitas lengkap yang sama. Pilih sesuai jumlah peserta yang akan hadir bersamamu.
+            {isRegistrationClosed
+              ? 'Pendaftaran peserta saat ini telah ditutup. Terima kasih atas antusiasme Anda bersama Alas Cerita.'
+              : 'Semua paket mendapat fasilitas lengkap yang sama. Pilih sesuai jumlah peserta yang akan hadir bersamamu.'}
           </p>
         </div>
 
@@ -262,18 +292,30 @@ export const EventCatalog: React.FC<EventCatalogProps> = ({
 
                 {/* Buy Button */}
                 <div className="pt-6">
-                  <button
-                    type="button"
-                    onClick={() => onSelectEvent(alasCeritaEvent, tier.id)}
-                    className={`w-full py-3.5 text-xs sm:text-sm font-black rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md min-h-[46px] ${
-                      isCouple
-                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/25'
-                        : 'bg-pink-500 hover:bg-pink-400 text-white shadow-pink-500/25'
-                    }`}
-                  >
-                    <span>Pilih Paket {tier.name}</span>
-                    <ArrowRight className="w-4 h-4 shrink-0" />
-                  </button>
+                  {isRegistrationClosed ? (
+                    <button
+                      type="button"
+                      disabled
+                      aria-disabled="true"
+                      className="w-full py-3.5 text-xs sm:text-sm font-black rounded-xl flex items-center justify-center gap-2 min-h-[46px] bg-stone-800/85 text-stone-400 border border-stone-700/80 cursor-not-allowed select-none"
+                    >
+                      <Lock className="w-4 h-4 shrink-0 text-rose-400/90" />
+                      <span>Pilih Paket {tier.name} (Tutup)</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onSelectEvent(alasCeritaEvent, tier.id)}
+                      className={`w-full py-3.5 text-xs sm:text-sm font-black rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md min-h-[46px] ${
+                        isCouple
+                          ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/25'
+                          : 'bg-pink-500 hover:bg-pink-400 text-white shadow-pink-500/25'
+                      }`}
+                    >
+                      <span>Pilih Paket {tier.name}</span>
+                      <ArrowRight className="w-4 h-4 shrink-0" />
+                    </button>
+                  )}
                 </div>
               </div>
             );

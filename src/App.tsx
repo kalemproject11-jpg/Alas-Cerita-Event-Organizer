@@ -11,6 +11,8 @@ import { AdminUnifiedDashboard } from './components/admin/AdminUnifiedDashboard'
 import { PurchaseHistoryView } from './components/customer/PurchaseHistoryView';
 import { Ticket, AlertCircle, X } from 'lucide-react';
 
+const IS_REGISTRATION_CLOSED = true;
+
 export default function App() {
   const [currentUser, setCurrentUser] = useState<User>(() => storageService.getCurrentUser());
   const [users, setUsers] = useState<User[]>(() => storageService.getUsers());
@@ -134,6 +136,11 @@ export default function App() {
     customerPhone: string;
     attendees: Array<{ name: string; email: string; phone: string; origin: string }>;
   }) => {
+    if (IS_REGISTRATION_CLOSED) {
+      setSelectedEventForDetail(null);
+      setAppError('Pendaftaran peserta telah ditutup.');
+      return;
+    }
     setAppError(null);
     const res = storageService.createBooking({
       userId: currentUser.id,
@@ -222,7 +229,9 @@ export default function App() {
           <EventCatalog
             events={events}
             ticketTypes={ticketTypes}
+            isRegistrationClosed={IS_REGISTRATION_CLOSED}
             onSelectEvent={(evt, tierId) => {
+              if (IS_REGISTRATION_CLOSED) return;
               setSelectedEventForDetail(evt);
               setPreferredTierId(tierId);
             }}
