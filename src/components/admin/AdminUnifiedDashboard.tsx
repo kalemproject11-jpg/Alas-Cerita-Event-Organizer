@@ -21,7 +21,8 @@ import {
   RefreshCw,
   BellRing,
   Volume2,
-  VolumeX
+  VolumeX,
+  AlertTriangle
 } from 'lucide-react';
 
 interface AdminUnifiedDashboardProps {
@@ -91,6 +92,7 @@ export const AdminUnifiedDashboard: React.FC<AdminUnifiedDashboardProps> = ({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [dbFeedback, setDbFeedback] = useState<string | null>(null);
+  const [syncStatus, setSyncStatus] = useState(() => storageService.getSyncStatus());
   const [newlyArrivedIds, setNewlyArrivedIds] = useState<Set<string>>(() => new Set());
   const [recentAlert, setRecentAlert] = useState<{
     bookingId: string;
@@ -99,6 +101,14 @@ export const AdminUnifiedDashboard: React.FC<AdminUnifiedDashboardProps> = ({
     attendeeCount: number;
     packageLabel: string;
   } | null>(null);
+
+  useEffect(() => {
+    setSyncStatus(storageService.getSyncStatus());
+    const unsub = storageService.subscribe(() => {
+      setSyncStatus(storageService.getSyncStatus());
+    });
+    return () => unsub();
+  }, []);
 
   const knownBookingIdsRef = useRef<Set<string> | null>(null);
   const defaultTitleRef = useRef<string>(typeof document !== 'undefined' ? document.title : '');
@@ -350,6 +360,32 @@ export const AdminUnifiedDashboard: React.FC<AdminUnifiedDashboardProps> = ({
               <X className="w-4 h-4" />
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Initial Sync Indicator */}
+      {syncStatus.isSyncing && bookings.length === 0 && issuedTickets.length === 0 && !syncStatus.lastError && (
+        <div className="p-3.5 bg-[#1b1120] border border-emerald-500/40 rounded-2xl text-emerald-200 text-xs flex items-center gap-2.5 shadow-lg">
+          <RefreshCw className="w-4 h-4 text-emerald-400 animate-spin shrink-0" />
+          <span>Memuat seluruh data pendaftar, transaksi, dan E-Ticket dari database server...</span>
+        </div>
+      )}
+
+      {/* Database Sync Error Banner */}
+      {syncStatus.lastError && (
+        <div className="p-3.5 bg-rose-950/90 border border-rose-500/60 rounded-2xl text-rose-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
+          <div className="flex items-start sm:items-center gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5 sm:mt-0" />
+            <span>{syncStatus.lastError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            disabled={isRefreshing}
+            className="px-3.5 py-2 bg-rose-500 hover:bg-rose-400 text-white font-bold rounded-xl text-xs transition-colors cursor-pointer shrink-0 disabled:opacity-60"
+          >
+            {isRefreshing ? 'Memuat...' : 'Muat Ulang Data'}
+          </button>
         </div>
       )}
 

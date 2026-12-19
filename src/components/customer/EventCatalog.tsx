@@ -14,7 +14,7 @@ interface EventCatalogProps {
 export const EventCatalog: React.FC<EventCatalogProps> = ({
   events,
   ticketTypes,
-  isRegistrationClosed = true,
+  isRegistrationClosed = false,
   onSelectEvent,
 }) => {
   const alasCeritaEvent = events.find((e) => e.id === 'evt_alas_cerita_2026') || events[0];

@@ -11,7 +11,7 @@ import { AdminUnifiedDashboard } from './components/admin/AdminUnifiedDashboard'
 import { PurchaseHistoryView } from './components/customer/PurchaseHistoryView';
 import { Ticket, AlertCircle, X } from 'lucide-react';
 
-const IS_REGISTRATION_CLOSED = true;
+const IS_REGISTRATION_CLOSED = false;
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<User>(() => storageService.getCurrentUser());
@@ -26,7 +26,9 @@ export default function App() {
   const [logs, setLogs] = useState<CheckInLog[]>(() => storageService.getLogs());
 
   // Active navigation: 'catalog' | 'history' | 'admin_dashboard'
-  const [activeTab, setActiveTab] = useState<string>('catalog');
+  const [activeTab, setActiveTab] = useState<string>(() =>
+    storageService.getCurrentUser().role !== 'customer' ? 'admin_dashboard' : 'catalog'
+  );
 
   // Modals & notification state
   const [showAdminAuthModal, setShowAdminAuthModal] = useState<boolean>(false);

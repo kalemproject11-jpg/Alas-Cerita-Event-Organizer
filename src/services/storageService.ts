@@ -1,7 +1,7 @@
 import { User, Event, TicketType, Booking, IssuedTicket, CheckInLog, CheckInResult, PaymentMethod, UserRole } from '../types';
 import { INITIAL_USERS, INITIAL_EVENTS, INITIAL_TICKET_TYPES } from '../data/mockData';
 import { db, auth } from '../firebase';
-import { collection, doc, setDoc, updateDoc, deleteDoc, getDoc, getDocFromServer, getDocsFromServer, onSnapshot, runTransaction } from 'firebase/firestore';
+import { collection, doc, setDoc, updateDoc, deleteDoc, getDoc, getDocs, getDocFromServer, getDocsFromServer, onSnapshot, runTransaction } from 'firebase/firestore';
 import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth';
 import {
   computeSessionBindingToken,
@@ -118,6 +118,9 @@ class StorageService {
   private cloudAdminEpoch = MIN_VALID_ADMIN_EPOCH;
   private lastServerSyncAt = 0;
   private activeServerSync: Promise<boolean> | null = null;
+  private activeServerSyncIsAdmin = false;
+  private isSyncingAdminData = false;
+  private lastFirestoreError: string | null = null;
   private adminUnsubscribers: Array<() => void> = [];
   private isAdminListenersAttached = false;
 
@@ -159,6 +162,31 @@ class StorageService {
     this.isAdminListenersAttached = false;
   }
 
+  public getSyncStatus(): {
+    isSyncing: boolean;
+    hasSynced: boolean;
+    lastError: string | null;
+  } {
+    return {
+      isSyncing: this.isSyncingAdminData,
+      hasSynced: this.hasFirestoreBookingsSync,
+      lastError: this.lastFirestoreError,
+    };
+  }
+
+  private handleAdminReadError(err: unknown, path: string) {
+    logFirestoreError(err, 'list', path);
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toLowerCase().includes('quota') || msg.toLowerCase().includes('resource-exhausted')) {
+      this.lastFirestoreError = 'Kuota baca harian database Firestore terlampaui. Data tetap aman di server dan akan kembali normal saat kuota direset.';
+    } else if (msg.toLowerCase().includes('permission')) {
+      this.lastFirestoreError = 'Sesi akun Google Admin perlu diverifikasi ulang untuk membaca data peserta.';
+    } else {
+      this.lastFirestoreError = 'Koneksi ke server database terganggu. Klik "Segarkan Data" untuk memuat ulang.';
+    }
+    this.notify();
+  }
+
   private attachAdminListeners() {
     if (this.isAdminListenersAttached || typeof window === 'undefined') return;
     this.isAdminListenersAttached = true;
@@ -174,10 +202,11 @@ class StorageService {
           snapshot.forEach((d) => list.push(d.data() as Booking));
           if (!snapshot.metadata.fromCache) {
             this.lastServerSyncAt = Date.now();
+            this.lastFirestoreError = null;
           }
           this.applyServerBookings(list);
         },
-        (err) => logFirestoreError(err, 'list', 'bookings')
+        (err) => this.handleAdminReadError(err, 'bookings')
       )
     );
 
@@ -192,10 +221,11 @@ class StorageService {
           snapshot.forEach((d) => list.push(d.data() as IssuedTicket));
           if (!snapshot.metadata.fromCache) {
             this.lastServerSyncAt = Date.now();
+            this.lastFirestoreError = null;
           }
           this.applyServerIssuedTickets(list);
         },
-        (err) => logFirestoreError(err, 'list', 'issuedTickets')
+        (err) => this.handleAdminReadError(err, 'issuedTickets')
       )
     );
 
@@ -288,51 +318,96 @@ class StorageService {
   }
 
   /**
-   * Forces an immediate read from Firestore Server (bypasses local cache)
+   * Forces an immediate read from Firestore Server (with resilient cache fallback)
    * Only fetches PII collections when signed in as verified Firebase Admin.
    */
   public async syncFromServer(force = false): Promise<boolean> {
     if (typeof window === 'undefined') return false;
-    const now = Date.now();
-    if (!force && now - this.lastServerSyncAt < 6_000) {
-      return true;
-    }
-    if (this.activeServerSync) {
-      return this.activeServerSync;
-    }
-
     const isAdminSession =
       this.getCurrentUser().role !== 'customer' &&
       (await this.verifyFirebaseAdminUser(auth.currentUser));
 
-    this.activeServerSync = (async () => {
+    const now = Date.now();
+    if (!force && now - this.lastServerSyncAt < 6_000 && (!isAdminSession || this.hasFirestoreBookingsSync)) {
+      return true;
+    }
+    if (this.activeServerSync && (!isAdminSession || this.activeServerSyncIsAdmin)) {
+      return this.activeServerSync;
+    }
+
+    const fetchCollectionResilient = async (colName: string) => {
       try {
-        const ttSnap = await getDocsFromServer(collection(db, 'ticketTypes'));
-        const ttList: TicketType[] = [];
-        ttSnap.forEach((d) => ttList.push(d.data() as TicketType));
+        return await getDocsFromServer(collection(db, colName));
+      } catch (serverErr) {
+        try {
+          return await getDocs(collection(db, colName));
+        } catch {
+          throw serverErr;
+        }
+      }
+    };
+
+    this.activeServerSyncIsAdmin = isAdminSession;
+    if (isAdminSession) {
+      this.isSyncingAdminData = true;
+      this.notify();
+    }
+
+    let syncPromise: Promise<boolean> | null = null;
+    syncPromise = (async () => {
+      try {
+        let anySuccess = false;
 
         if (isAdminSession) {
-          const [bkgSnap, tktSnap, logSnap] = await Promise.all([
-            getDocsFromServer(collection(db, 'bookings')),
-            getDocsFromServer(collection(db, 'issuedTickets')),
-            getDocsFromServer(collection(db, 'checkInLogs')),
+          this.attachAdminListeners();
+          const [ttRes, bkgRes, tktRes, logRes] = await Promise.allSettled([
+            fetchCollectionResilient('ticketTypes'),
+            fetchCollectionResilient('bookings'),
+            fetchCollectionResilient('issuedTickets'),
+            fetchCollectionResilient('checkInLogs'),
           ]);
 
-          const bkgList: Booking[] = [];
-          bkgSnap.forEach((d) => bkgList.push(d.data() as Booking));
+          if (bkgRes.status === 'fulfilled') {
+            const bkgList: Booking[] = [];
+            bkgRes.value.forEach((d) => bkgList.push(d.data() as Booking));
+            this.lastFirestoreError = null;
+            this.applyServerBookings(bkgList);
+            anySuccess = true;
+          } else {
+            this.handleAdminReadError(bkgRes.reason, 'bookings');
+          }
 
-          const tktList: IssuedTicket[] = [];
-          tktSnap.forEach((d) => tktList.push(d.data() as IssuedTicket));
+          if (tktRes.status === 'fulfilled') {
+            const tktList: IssuedTicket[] = [];
+            tktRes.value.forEach((d) => tktList.push(d.data() as IssuedTicket));
+            this.lastFirestoreError = null;
+            this.applyServerIssuedTickets(tktList);
+            anySuccess = true;
+          } else {
+            this.handleAdminReadError(tktRes.reason, 'issuedTickets');
+          }
 
-          const logList: CheckInLog[] = [];
-          logSnap.forEach((d) => logList.push(d.data() as CheckInLog));
+          if (logRes.status === 'fulfilled') {
+            const logList: CheckInLog[] = [];
+            logRes.value.forEach((d) => logList.push(d.data() as CheckInLog));
+            this.applyServerLogs(logList);
+          }
 
-          this.lastServerSyncAt = Date.now();
-          this.applyServerBookings(bkgList);
-          this.applyServerIssuedTickets(tktList);
-          this.applyServerLogs(logList);
+          if (ttRes.status === 'fulfilled') {
+            const ttList: TicketType[] = [];
+            ttRes.value.forEach((d) => ttList.push(d.data() as TicketType));
+            this.applyServerTicketTypes(ttList);
+          }
+
+          if (anySuccess) {
+            this.lastServerSyncAt = Date.now();
+          }
+          return anySuccess;
         }
 
+        const ttSnap = await fetchCollectionResilient('ticketTypes');
+        const ttList: TicketType[] = [];
+        ttSnap.forEach((d) => ttList.push(d.data() as TicketType));
         this.lastServerSyncAt = Date.now();
         this.applyServerTicketTypes(ttList);
         return true;
@@ -340,11 +415,19 @@ class StorageService {
         logFirestoreError(err, 'list', 'syncFromServer');
         return false;
       } finally {
-        this.activeServerSync = null;
+        if (this.activeServerSync === syncPromise) {
+          this.activeServerSync = null;
+          this.activeServerSyncIsAdmin = false;
+        }
+        if (isAdminSession) {
+          this.isSyncingAdminData = false;
+          this.notify();
+        }
       }
     })();
 
-    return this.activeServerSync;
+    this.activeServerSync = syncPromise;
+    return syncPromise;
   }
 
   private initFirestoreSync() {
@@ -388,13 +471,14 @@ class StorageService {
 
       // 3. Firebase Auth State Observer: ONLY attach PII listeners for verified Google Admin
       onAuthStateChanged(auth, async (fbUser) => {
-        const isAdminAuth = await this.verifyFirebaseAdminUser(fbUser);
+        const effectiveUser = fbUser || auth.currentUser;
+        const isAdminAuth = await this.verifyFirebaseAdminUser(effectiveUser);
         const hasLocalAdminRole = this.getCurrentUser().role !== 'customer';
 
         if (isAdminAuth && hasLocalAdminRole) {
           this.attachAdminListeners();
           void this.syncFromServer(true);
-        } else {
+        } else if (!isAdminAuth) {
           this.detachAdminListeners();
           if (hasLocalAdminRole) {
             // Firebase Auth session missing or invalid -> immediately revoke admin UI access
